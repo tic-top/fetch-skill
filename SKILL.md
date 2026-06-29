@@ -16,7 +16,7 @@
 | X/Twitter 回复 | `--replies` | Camofox + Nitter | Camofox（本地 9377）|
 | X/Twitter 用户时间线 | `--user` | Camofox + Nitter | Camofox |
 | X Article（长文）| ✅ | Camofox → Jina 兜底 | 推荐 Camofox |
-| 微信公众号文章 | ✅ | wechat-article-exporter API → Jina → defuddle → Raw | 可选 API |
+| 微信公众号文章 | ✅ | WeSpy（移动端 UA）→ wechat-article-exporter download API（免登录）→ Jina → defuddle → Raw | 无 |
 
 ---
 
@@ -62,10 +62,11 @@ python3 $SKILL --user elonmusk --limit 100
 ### 微信公众号
 
 ```bash
-# Jina 兜底（无需额外配置）
+# 开箱即用：WeSpy（移动端 UA）优先，失败自动回退到 wechat-article-exporter
+# 托管 download API（https://down.mptext.top，免公众号登录）
 python3 $SKILL "https://mp.weixin.qq.com/s/xxxx"
 
-# 使用本地 wechat-article-exporter 服务
+# 指向自建的 wechat-article-exporter 服务（覆盖默认托管实例）
 python3 $SKILL "https://mp.weixin.qq.com/s/xxxx" --wechat-api http://localhost:3000
 # 或通过环境变量
 WECHAT_API_URL=http://localhost:3000 python3 $SKILL "https://mp.weixin.qq.com/s/xxxx"
