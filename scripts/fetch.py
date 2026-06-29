@@ -6,8 +6,10 @@ URL routing:
                -> FxTwitter API (zero-dep) for single tweets
                -> Camofox + Nitter for timelines / replies / articles
   WeChat       https://mp.weixin.qq.com/s/*
-               -> wechat-article-exporter API (if WECHAT_API_URL set)
-               -> Jina Reader fallback
+               -> WeSpy (mobile UA) first
+               -> wechat-article-exporter download API (no login needed;
+                  default https://down.mptext.top, override via WECHAT_API_URL)
+               -> Jina Reader / defuddle / raw HTML fallback
   General      everything else
                -> Jina Reader -> defuddle.md -> markdown.new -> raw HTML
 
@@ -354,8 +356,71 @@ def fetch_twitter(url: str, args: argparse.Namespace) -> str:
 # WeChat fetcher
 # ---------------------------------------------------------------------------
 
-_WESPY_DIR  = Path.home() / "Documents" / "QNSZ" / "project" / "WeSpy"
+_WESPY_DIR  = Path(__file__).resolve().parent.parent / "vendor" / "WeSpy"
 _WESPY_REPO = "https://github.com/tianchangNorth/WeSpy.git"
+
+# wechat-article-exporter hosted instance. Its /api/public/v1/download
+# endpoint server-side fetches the article with WeChat referer/UA and
+# converts to markdown — no public-account login required.
+_WECHAT_EXPORTER_DEFAULT = "https://down.mptext.top"
+
+# Markers that signal we got WeChat's anti-bot / captcha page or an empty
+# shell instead of real article content — treat these as a failed fetch.
+_WECHAT_FAIL_MARKERS = (
+    "wappoc_appmsgcaptcha",
+    "环境异常",
+    "去验证",
+    "请在微信客户端打开",
+    "当前环境异常",
+    "完成验证后即可继续访问",
+)
+
+
+def _looks_like_wechat_failure(text: str) -> bool:
+    """True if `text` is empty/too short or matches a known captcha marker."""
+    if not text or len(text.strip()) < 200:
+        return True
+    return any(marker in text for marker in _WECHAT_FAIL_MARKERS)
+
+
+# A leading CSS-rule line: WeChat ships inline <style> that the exporter's
+# html->markdown step flattens into a single noisy line of "selector { ... }".
+_CSS_RULE_RE = re.compile(r"^\s*[#.][^\n{]*\{[^\n]*\}")
+
+
+def _strip_leading_css_noise(text: str) -> str:
+    """Drop leading blank / inline-CSS lines so output starts at real content."""
+    lines = text.splitlines()
+    idx = 0
+    while idx < len(lines):
+        stripped = lines[idx].strip()
+        if not stripped or _CSS_RULE_RE.match(lines[idx]):
+            idx += 1
+            continue
+        break
+    return "\n".join(lines[idx:]).lstrip("\n")
+
+
+# WeChat image hosts serve with a Referer check (防盗链), so raw mmbiz/qpic
+# URLs render as broken images outside weixin. Route them through the
+# weserv.nl image proxy so they display anywhere.
+_WECHAT_IMG_HOST_RE = re.compile(r"https?://[^\s)\"']*?(?:mmbiz\.qpic\.cn|qlogo\.cn|qpic\.cn)/[^\s)\"']*")
+
+
+def _weserv_proxy(img_url: str) -> str:
+    if "images.weserv.nl" in img_url:
+        return img_url  # already proxied — don't double-wrap
+    proxied = "https://images.weserv.nl/?url=" + urllib.parse.quote(img_url, safe="")
+    if re.search(r"\.gif($|\?)|wx_fmt=gif", img_url, re.I):
+        proxied += "&n=-1"  # keep animated GIFs animated
+    return proxied
+
+
+def _proxy_wechat_images(text: str) -> str:
+    """Rewrite WeChat-hosted image URLs in markdown through the weserv proxy."""
+    if not text:
+        return text
+    return _WECHAT_IMG_HOST_RE.sub(lambda m: _weserv_proxy(m.group(0)), text)
 
 
 def _unwrap_captcha_url(url: str) -> str:
@@ -432,26 +497,36 @@ def _fetch_via_wespy(url: str, verbose: bool = True) -> str:
 def fetch_wechat(url: str, args: argparse.Namespace) -> str:
     verbose  = args.verbose
     timeout  = args.timeout
-    api_base = getattr(args, "wechat_api", None) or os.environ.get("WECHAT_API_URL", "")
+    api_base = (
+        getattr(args, "wechat_api", None)
+        or os.environ.get("WECHAT_API_URL", "")
+        or _WECHAT_EXPORTER_DEFAULT
+    )
 
     # ① WeSpy — 最优先（微信移动端 UA，成功率最高）
     try:
-        return _fetch_via_wespy(url, verbose)
+        content = _fetch_via_wespy(url, verbose)
+        if _looks_like_wechat_failure(content):
+            raise RuntimeError("返回疑似验证页/空内容")
+        return content
     except Exception as e:
         log(f"[wechat/wespy] 失败: {e}", verbose)
 
-    # ② wechat-article-exporter REST API
+    # ② wechat-article-exporter download API（合法通道，免公众号登录）
+    #    GET /api/public/v1/download?url=<article>&format=markdown
+    #    服务端用微信 Referer/UA 抓页面再转 markdown，返回纯文本（非 JSON）。
     if api_base:
         try:
-            endpoint = api_base.rstrip("/") + "/api/article?url=" + urllib.parse.quote(url, safe="")
-            log(f"[wechat/exporter] {endpoint}", verbose)
-            data = http_json(endpoint, timeout=timeout)
-            content = (
-                data.get("markdown")
-                or data.get("content")
-                or data.get("html")
-                or json.dumps(data, ensure_ascii=False, indent=2)
+            endpoint = (
+                api_base.rstrip("/")
+                + "/api/public/v1/download?format=markdown&url="
+                + urllib.parse.quote(url, safe="")
             )
+            log(f"[wechat/exporter] {endpoint}", verbose)
+            content = http_get(endpoint, timeout=timeout)
+            if _looks_like_wechat_failure(content):
+                raise RuntimeError("返回疑似验证页/空内容")
+            content = _proxy_wechat_images(_strip_leading_css_noise(content))
             log(f"[wechat/exporter] ok ({len(content)} chars)", verbose)
             return content
         except Exception as e:
@@ -461,6 +536,9 @@ def fetch_wechat(url: str, args: argparse.Namespace) -> str:
     try:
         log("[wechat/Jina] fetching...", verbose)
         c = http_get(f"https://r.jina.ai/{url}", headers={"Accept": "text/markdown"}, timeout=timeout)
+        if _looks_like_wechat_failure(c):
+            raise RuntimeError("返回疑似验证页/空内容")
+        c = _proxy_wechat_images(c)
         log(f"[wechat/Jina] ok ({len(c)} chars)", verbose)
         return c
     except Exception as e:
@@ -470,6 +548,9 @@ def fetch_wechat(url: str, args: argparse.Namespace) -> str:
     try:
         log("[wechat/defuddle] fetching...", verbose)
         c = http_get(f"https://defuddle.md/{url}", timeout=timeout)
+        if _looks_like_wechat_failure(c):
+            raise RuntimeError("返回疑似验证页/空内容")
+        c = _proxy_wechat_images(c)
         log(f"[wechat/defuddle] ok ({len(c)} chars)", verbose)
         return c
     except Exception as e:
@@ -477,7 +558,7 @@ def fetch_wechat(url: str, args: argparse.Namespace) -> str:
 
     # ⑤ Raw HTML
     log("[wechat/raw] fetching...", verbose)
-    return http_get(url, timeout=timeout)
+    return _proxy_wechat_images(http_get(url, timeout=timeout))
 
 
 # ---------------------------------------------------------------------------
@@ -533,7 +614,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     # wechat
     p.add_argument("--wechat-api", metavar="URL",
-                   help="wechat-article-exporter base URL (or set WECHAT_API_URL env)")
+                   help="wechat-article-exporter base URL (or set WECHAT_API_URL "
+                        "env; default https://down.mptext.top)")
 
     # common
     p.add_argument("--timeout", type=int, default=30, help="HTTP timeout seconds (default 30)")

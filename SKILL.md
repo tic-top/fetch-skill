@@ -1,6 +1,21 @@
-# fetch-skill
+---
+name: fetch
+description: Fetch and clean any URL — webpages, single tweets, WeChat Official Account articles — into Markdown / JSON / plain text. Use when user shares or mentions a URL (including forwarded WeChat 公众号 articles via mp.weixin.qq.com) and needs the content read, summarized, archived, or processed downstream.
+version: 1.0.0
+license: MIT
+platforms: [linux, macos]
+prerequisites:
+  commands: [python3, git]
+metadata:
+  hermes:
+    tags: [fetch, web, wechat, twitter, content, markdown, scraper]
+    triggers:
+      - mp.weixin.qq.com
+      - x.com
+      - twitter.com
+---
 
-**Name:** `fetch-skill`
+# fetch-skill
 
 **Description:** 统一 URL 内容抓取器。自动识别 URL 类型，路由到最佳后端，输出干净的 Markdown / JSON / 纯文本。
 零依赖核心（普通网页 + 单条推文仅用 Python stdlib），Camofox / wechat-article-exporter 为可选增强。
@@ -16,14 +31,14 @@
 | X/Twitter 回复 | `--replies` | Camofox + Nitter | Camofox（本地 9377）|
 | X/Twitter 用户时间线 | `--user` | Camofox + Nitter | Camofox |
 | X Article（长文）| ✅ | Camofox → Jina 兜底 | 推荐 Camofox |
-| 微信公众号文章 | ✅ | wechat-article-exporter API → Jina → defuddle → Raw | 可选 API |
+| 微信公众号文章 | ✅ | WeSpy（移动端 UA）→ wechat-article-exporter download API（免登录）→ Jina → defuddle → Raw（全程图片走 weserv 代理，落地可见） | 无 |
 
 ---
 
 ## 快速开始
 
 ```bash
-SKILL=~/.claude/skills/fetch-skill/scripts/fetch.py
+SKILL=/Users/yilinjia/.hermes/profiles/ouyang/skills/research/fetch/scripts/fetch.py
 
 # 抓取任意网页（自动选最佳策略）
 python3 $SKILL https://example.com
@@ -180,6 +195,74 @@ WECHAT_API_URL=http://localhost:3000 python3 fetch.py "https://mp.weixin.qq.com/
 ```
 
 详细文档：https://docs.mptext.top
+
+---
+
+## 金融新闻抓取（WSJ / Bloomberg / 财经快讯）
+
+WSJ、Bloomberg 等付费媒体直接构造 URL 大概率 404，勿猜测路径。**正确流程：**
+
+```bash
+SKILL=/Users/yilinjia/.hermes/profiles/ouyang/skills/research/fetch/scripts/fetch.py
+
+# 1. 先搜 Yahoo，找真实文章 URL
+python3 $SKILL "https://search.yahoo.com/search?q=Kevin+Warsh+Fed+speech+2026&fr2=time&btf=w" 2>/dev/null \
+  | grep -i "yahoo\|cnbc\|reuters\|ft.com\|finance.yahoo" | head -20
+
+# 2. 抓命中的文章（Yahoo Finance 通常无付费墙）
+python3 $SKILL "https://finance.yahoo.com/economy/..." 2>/dev/null
+```
+
+**优先顺序（无付费墙）：** Yahoo Finance → Reuters → CNBC → Newser/Crowdfund Insider  
+**避免直接构造：** wsj.com、bloomberg.com、ft.com（付费墙，大概率 404）
+
+wallstreetcn.com 图表页（`/charts/<id>`）需用 Jina 正常抓取，内容为图表+简短描述。
+
+## SEC EDGAR 文件抓取
+
+SEC.gov 会拦截未声明 User-Agent 的自动化请求，返回 "Undeclared Automated Tool" 错误。
+
+**正确做法：声明 User-Agent 并遵守速率限制（≤10 req/s）**
+
+```bash
+curl -s --max-time 40 \
+  -H "User-Agent: YourName Research/1.0 opendata@sec.gov" \
+  "https://www.sec.gov/Archives/edgar/data/{CIK}/{accession}/{filename}.htm" \
+  | python3 -c "
+import sys
+from html.parser import HTMLParser
+
+class TextExtractor(HTMLParser):
+    def __init__(self): super().__init__(); self.text=[]; self.skip=False
+    def handle_starttag(self, tag, attrs):
+        if tag in ('script','style'): self.skip=True
+    def handle_endtag(self, tag):
+        if tag in ('script','style'): self.skip=False
+    def handle_data(self, data):
+        if not self.skip:
+            s=data.strip()
+            if s: self.text.append(s)
+
+content = sys.stdin.read()
+parser = TextExtractor()
+parser.feed(content)
+text = ' '.join(parser.text)
+# 搜索关键词
+idx = text.lower().find('revenue')
+print(text[max(0,idx-200):idx+1000])
+"
+```
+
+**查找文件索引（不受bot拦截）：**
+```bash
+# 索引页可通过 Jina Reader 访问，无需特殊 User-Agent
+curl "https://r.jina.ai/https://www.sec.gov/Archives/edgar/data/{CIK}/{accession}/0001628280-xx-xxxxxx-index.htm"
+```
+
+**注意事项：**
+- Jina Reader 对 SEC 索引页有效，但对正文 .htm 文件无效（文件太大，超时）
+- 主文档通常 5-12MB，直接 curl + python3 html.parser 是最可靠的方式
+- 价格区间在预备招股书（preliminary prospectus）中为空白，需等 S-1/A 修订版
 
 ---
 
