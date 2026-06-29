@@ -1,6 +1,21 @@
-# fetch-skill
+---
+name: fetch
+description: Fetch and clean any URL — webpages, single tweets, WeChat Official Account articles — into Markdown / JSON / plain text. Use when user shares or mentions a URL (including forwarded WeChat 公众号 articles via mp.weixin.qq.com) and needs the content read, summarized, archived, or processed downstream.
+version: 1.0.0
+license: MIT
+platforms: [linux, macos]
+prerequisites:
+  commands: [python3, git]
+metadata:
+  hermes:
+    tags: [fetch, web, wechat, twitter, content, markdown, scraper]
+    triggers:
+      - mp.weixin.qq.com
+      - x.com
+      - twitter.com
+---
 
-**Name:** `fetch-skill`
+# fetch-skill
 
 **Description:** 统一 URL 内容抓取器。自动识别 URL 类型，路由到最佳后端，输出干净的 Markdown / JSON / 纯文本。
 零依赖核心（普通网页 + 单条推文仅用 Python stdlib），Camofox / wechat-article-exporter 为可选增强。
@@ -16,7 +31,7 @@
 | X/Twitter 回复 | `--replies` | Camofox + Nitter | Camofox（本地 9377）|
 | X/Twitter 用户时间线 | `--user` | Camofox + Nitter | Camofox |
 | X Article（长文）| ✅ | Camofox → Jina 兜底 | 推荐 Camofox |
-| 微信公众号文章 | ✅ | wechat-article-exporter API → Jina → defuddle → Raw | 可选 API |
+| 微信公众号文章 | ✅ | WeSpy（移动端 UA）→ wechat-article-exporter download API（免登录）→ Jina → defuddle → Raw（全程图片走 weserv 代理，落地可见） | 无 |
 
 ---
 
@@ -182,6 +197,10 @@ WECHAT_API_URL=http://localhost:3000 python3 fetch.py "https://mp.weixin.qq.com/
 详细文档：https://docs.mptext.top
 
 ---
+
+## Downstream research workflows
+
+- When a user shares a WeChat/公众号 article and asks for related runnable code frameworks or papers, fetch the article first, extract the true technical topic, decompose it into implementation layers, then search code/papers by those layer keywords. See [`references/framework-search-from-wechat-topic.md`](references/framework-search-from-wechat-topic.md).
 
 ## 关联项目
 
